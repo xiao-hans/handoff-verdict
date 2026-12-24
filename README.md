@@ -1,21 +1,16 @@
-# handoff-verdict
+<h1 align="center">Handoff Verdict</h1>
 
-**给编码 Agent 用的带签名回调（signed webhook）交付层**：注册一个正在跑的任务，
-读取它的会话文件，判断它是完成了、失败了还是卡住了，然后把这件事作为一条事件（event）
-签名后投递到接收端的 webhook，并在接收端回执（receipt）之后做二次校验。
+<p align="center">让 Agent 的任务交付有状态、有回执、可验证。</p>
 
-A signed-webhook delivery layer for coding agents — register a running task, read its
-session file, judge whether it finished, failed or stalled, deliver that as a signed
-event to a webhook, and re-verify it after the receiver's receipt.
+<p align="center">Python · Signed Webhook · 任务验收</p>
 
-它解决的唯一问题是：**“我以为它还在跑”和“它其实已经停下”不能靠猜**。所有判断都来自
-会话文件里可读的记录，所有投递都有 HMAC 签名和回执可对账。
+---
 
-The one problem it solves: **"I thought it was still running" vs "it had already
-stopped" should never be a guess.** Every verdict comes from readable records in the
-session file, and every delivery carries an HMAC signature with a receipt to reconcile.
+## 项目介绍
 
-## 特点 Features
+Handoff Verdict 是面向编码 Agent 的任务交付层。它通过已登记的会话记录、退出状态与活动证据判断任务进度，形成持久化事件，经签名 Webhook 投递，并支持接收后的独立校验。
+
+## 核心功能
 
 - **文件队列是唯一事实源**：HTTP 只是运输方式，先落盘再投递，事件、回执、裁决、审计流水都有据可查
 - **签名投递，回执可对账**：HMAC 签名（`X-Hub-Signature-256`），接收端回执后做二次校验
@@ -25,7 +20,58 @@ session file, and every delivery carries an HMAC signature with a receipt to rec
 - **适配器可选**：Hermes 的 telegram / local 通道都没配也能跑，事件照常到达 webhook 与文件队列
 - **19 个子命令**：登记、判定、投递、认领、回执、校验、归档全套都在 `handoff.py` 里
 
-## 架构 Architecture
+## 快速开始
+
+前置：Python 3.11+，不需要装任何第三方包。
+
+1. 复制配置样例，填自己的值（两个样例等价，环境变量优先于配置文件）：
+
+   ```bash
+   cp config.example.toml agentwebhook.toml   # 或：source .env.example 后改值
+   ```
+
+   必填四项：`AGENT_HANDOFF_ROOT`（文件队列目录）、`AGENT_HANDOFF_URL`、
+   `AGENT_HANDOFF_VERIFY_URL`、`AGENT_HANDOFF_SECRET_FILE`（HMAC 密钥文件）。
+   配置解析顺序是**环境变量 → 配置文件 → 非零退出并报出缺哪个键**；任何一层都不会
+   落到某个开发者机器的路径上。配置文件默认名 `agentwebhook.toml`，放在 `handoff.py`
+   同目录，或用 `AGENT_HANDOFF_CONFIG` 指到别处。
+
+2. 登记一个正在跑的任务，并跑一轮判定与投递：
+
+   ```bash
+   python handoff.py register --task-id <task-id> \
+     --session-path <session-file> --workdir <project-dir> \
+     --goal "<这个任务要达成什么>" --pid <running-pid>
+   python handoff.py tick --max-bytes 262144
+   ```
+
+   `tick` 默认判完就投递，`--no-send` 只判定不入队投递；调度器一般直接跑
+   `scripts/agent_handoff_tick.sh`（它把 `tick` 与 `send` 串起来）。
+
+   只想看一眼整条链路，可以先起假接收端：
+
+   ```bash
+   python fake_receiver.py --port 8644 --secret-file <secret-file> --mode ok
+   ```
+
+3. 接收端分发：接收端先把路由配好（事件类型 `agent_task_handoff`，只接受回环地址），
+   然后用事件号跑分发器；不带参数就是全量分发：
+
+   ```bash
+   python scripts/agent_handoff_router.py <event-id>
+   ```
+
+4. 校验链路（可选，需要 `AGENT_HANDOFF_VERIFY_URL`）：
+
+   ```bash
+   python handoff.py verify-open <event-id>     # 看还欠哪些校验
+   python handoff.py send-verify --url <verify-url> --secret-file <secret-file>
+   ```
+
+投递目标是**回环限定**的：`AGENT_HANDOFF_URL` / `AGENT_HANDOFF_VERIFY_URL` 只接受
+`127.0.0.1` 或 `localhost`，公网地址会被拒绝——这是设计约束，不是缺省值。
+
+## 工作原理
 
 handoff-verdict 是 Hermes 多 Agent 接力架构中的事件运输层。完整运行链路是：
 
@@ -83,68 +129,7 @@ register  ->  tick  ->  signed send  ->  webhook  ->  router  ->  verify
   分发器侧的重试退避 60/120/240/480/600 秒、独占租约 120 秒、陈旧锁 300 秒、
   telegram 发送超时 45 秒、本地镜像超时 60 秒，都是编译期常量。
 
-## 快速开始 Quick start
-
-前置：Python 3.11+，不需要装任何第三方包。
-
-1. 复制配置样例，填自己的值（两个样例等价，环境变量优先于配置文件）：
-
-   ```bash
-   cp config.example.toml agentwebhook.toml   # 或：source .env.example 后改值
-   ```
-
-   必填四项：`AGENT_HANDOFF_ROOT`（文件队列目录）、`AGENT_HANDOFF_URL`、
-   `AGENT_HANDOFF_VERIFY_URL`、`AGENT_HANDOFF_SECRET_FILE`（HMAC 密钥文件）。
-   配置解析顺序是**环境变量 → 配置文件 → 非零退出并报出缺哪个键**；任何一层都不会
-   落到某个开发者机器的路径上。配置文件默认名 `agentwebhook.toml`，放在 `handoff.py`
-   同目录，或用 `AGENT_HANDOFF_CONFIG` 指到别处。
-
-2. 登记一个正在跑的任务，并跑一轮判定与投递：
-
-   ```bash
-   python handoff.py register --task-id <task-id> \
-     --session-path <session-file> --workdir <project-dir> \
-     --goal "<这个任务要达成什么>" --pid <running-pid>
-   python handoff.py tick --max-bytes 262144
-   ```
-
-   `tick` 默认判完就投递，`--no-send` 只判定不入队投递；调度器一般直接跑
-   `scripts/agent_handoff_tick.sh`（它把 `tick` 与 `send` 串起来）。
-
-   只想看一眼整条链路，可以先起假接收端：
-
-   ```bash
-   python fake_receiver.py --port 8644 --secret-file <secret-file> --mode ok
-   ```
-
-3. 接收端分发：接收端先把路由配好（事件类型 `agent_task_handoff`，只接受回环地址），
-   然后用事件号跑分发器；不带参数就是全量分发：
-
-   ```bash
-   python scripts/agent_handoff_router.py <event-id>
-   ```
-
-4. 校验链路（可选，需要 `AGENT_HANDOFF_VERIFY_URL`）：
-
-   ```bash
-   python handoff.py verify-open <event-id>     # 看还欠哪些校验
-   python handoff.py send-verify --url <verify-url> --secret-file <secret-file>
-   ```
-
-投递目标是**回环限定**的：`AGENT_HANDOFF_URL` / `AGENT_HANDOFF_VERIFY_URL` 只接受
-`127.0.0.1` 或 `localhost`，公网地址会被拒绝——这是设计约束，不是缺省值。
-
-## 测试 Tests
-
-`tests/` 下 5 个测试文件：`test_handoff.py`（pytest）、`test_agent_routing.py`、
-`test_webhook_hardening.py` 与 `test_kanban_watchdog.py`（unittest）、
-`test_kanban_handoff_sync.py`（unittest，覆盖看板投影同步）。跑全部测试：
-
-```bash
-python -m pytest tests/ -q   # 需先安装 pytest；pytest 会把两个 unittest 文件一起跑
-```
-
-## Bot 唤醒机制 Bot wake-up chain
+## Agent 唤醒机制
 
 签名事件送达接收端只是投递，**真正让 Agent 干活的是 bot 唤醒链**。整条链由三层组成，
 全部配置与提示词都在本仓库内（密钥、真实账号、会话号一律是占位符）：
@@ -182,7 +167,7 @@ handoff.py send ──HMAC POST──> Hermes gateway webhook 平台 (127.0.0.1:
    回调；`AGENT-ROUTING-NOTES.md` 记录 `--agent-name` / `--origin-target` 约定、
    `source=pi|claude|receipt|exit|cursor|codex` 判定与地址语法。
 
-## 提示词与规格 prompts/ docs/
+## 项目文档
 
 - `prompts/AGENT-RECEIPT-ROUTER-PROMPT.txt` — 路由 Agent 的唤醒 prompt（可原文部署）。
 - `prompts/AGENT-VERIFY-PROMPT.txt` — 验收 Agent 的唤醒 prompt。
@@ -192,7 +177,7 @@ handoff.py send ──HMAC POST──> Hermes gateway webhook 平台 (127.0.0.1:
 - `docs/spec-agentwebhook-generalization-20261113.md` — pi→通用 Agent 泛化规格（改名与兼容）。
 - `docs/verify-lifecycle-sweep-20261119.md` — 验收通道生命周期清扫规格。
 
-## 可选的 Hermes 适配器 Optional Hermes adapters
+## 可选 Hermes 适配器
 
 接收端分发器可以把结果送到两个通道，两个通道都由 Hermes 提供，**因此都是可选的**：
 
@@ -211,7 +196,17 @@ archive / verify-* / prune-claims`）照常可用。
 通道语义保持不变：`hermes send` 返回 rc 2 是永久错误，立即 `blocked`；超时和 rc 1 是
 瞬时错误，按 60/120/240/480/600 秒退避，五次之后 `blocked`。
 
-## 排错 Troubleshooting
+## 开发与测试
+
+`tests/` 下 5 个测试文件：`test_handoff.py`（pytest）、`test_agent_routing.py`、
+`test_webhook_hardening.py` 与 `test_kanban_watchdog.py`（unittest）、
+`test_kanban_handoff_sync.py`（unittest，覆盖看板投影同步）。跑全部测试：
+
+```bash
+python -m pytest tests/ -q   # 需先安装 pytest；pytest 会把两个 unittest 文件一起跑
+```
+
+## 故障排查
 
 - **`ERROR: PI_HANDOFF_URL is set but AGENT_HANDOFF_URL is not ... renamed`**
   旧的 `PI_HANDOFF_*` 变量名已经全部改成 `AGENT_HANDOFF_*`，并且**不做兼容映射**。
@@ -234,7 +229,7 @@ archive / verify-* / prune-claims`）照常可用。
 - **裁决不会变**：已经写入 `verdict` 的事件再裁决会返回 rc 2，这是不可变契约；
   要改只能走 `verify-clear`。
 
-## 许可 License
+## License
 
 MIT（见 `LICENSE`）。`data/`、`tmp/`、`review/`、真实配置文件 `agentwebhook.toml`、
 `.env`、`receipt*.json` 与 `*.key` 都在 `.gitignore` 里：这个仓库发布的是机制，不含任何
